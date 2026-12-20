@@ -23,7 +23,9 @@
     'sheet-body', 'agents-view', 'agent-list', 'agent-empty', 'agent-add-block', 'form-agent', 'input-agent-name',
     'input-agent-badge', 'color-swatches', 'agent-error', 'btn-agent-add', 'agent-spectator-note', 'guide-view',
     'btn-guide-back', 'guide-dot', 'guide-name', 'guide-badge', 'guide-token', 'btn-copy-token', 'guide-prompt',
-    'btn-copy-prompt', 'guide-curl', 'btn-copy-curl', 'btn-guide-done', 'toast'
+    'btn-copy-prompt', 'guide-curl', 'btn-copy-curl', 'btn-guide-done', 'toast',
+    'btn-host-key', 'host-transfer-block', 'host-link-box', 'host-key-box', 'btn-copy-host-link', 'btn-copy-host-key',
+    'sheet-hostkey', 'btn-hostkey-close', 'form-hostkey', 'input-host-key', 'hostkey-error', 'btn-hostkey-submit'
   ];
 
   var S = {
@@ -39,6 +41,7 @@
     replyTo: null,
     sending: false,
     sheetOpen: false,
+    hostSheetOpen: false,
     openSeq: 0,
     seenIds: null,
     selectedColor: COLORS[0],
@@ -168,6 +171,69 @@
     writeRecent(readRecent().filter(function (x) { return x.code !== code; }));
   }
 
+  // ================= 방장 링크·키 이전 =================
+  function hostLinkFor(code, hostKey) {
+    var base = location.origin + location.pathname;
+    return base + '?room=' + encodeURIComponent(code) + '&host=' + encodeURIComponent(hostKey);
+  }
+
+  function parseUrlParams(raw) {
+    var s = String(raw || '').replace(/^[?#]+/, '');
+    if (!s || s.indexOf('=') < 0) return new URLSearchParams('');
+    return new URLSearchParams(s);
+  }
+
+  // URL(?room=...&host=... 또는 #host=...)에서 방장 링크 정보를 읽는다
+  function parseHostLink() {
+    var sp = parseUrlParams(location.search);
+    var hp = parseUrlParams(location.hash);
+    var host = (sp.get('host') || hp.get('host') || '').trim();
+    if (!host) return null;
+    var room = (sp.get('room') || hp.get('room') || '').trim();
+    if (!room) {
+      var list = readRecent();
+      if (list.length) room = list[0].code || '';
+    }
+    return { room: room, host: host };
+  }
+
+  // 주소창에서 host(및 room) 파라미터를 즉시 지운다
+  function stripHostFromUrl() {
+    try {
+      var url = new URL(location.href);
+      var changed = false;
+      if (url.searchParams.has('host') || url.searchParams.has('room')) {
+        url.searchParams.delete('host');
+        url.searchParams.delete('room');
+        changed = true;
+      }
+      var hashRaw = url.hash.replace(/^#\??/, '');
+      if (hashRaw && hashRaw.indexOf('=') >= 0) {
+        var hp = new URLSearchParams(hashRaw);
+        if (hp.has('host') || hp.has('room')) {
+          hp.delete('host');
+          hp.delete('room');
+          var rest = hp.toString();
+          url.hash = rest ? '#' + rest : '';
+          changed = true;
+        }
+      }
+      if (changed) {
+        var clean = url.pathname + (url.search || '') + (url.hash || '');
+        history.replaceState(null, '', clean);
+      }
+    } catch (e) { /* 주소 정리 실패는 무시 */ }
+  }
+
+  // PATCH /rooms/:code 로 현재 is_paused 를 그대로 보내 방장 키를 검증한다
+  async function verifyHostKey(code, hostKey, isPaused) {
+    var res = await api('PATCH', '/rooms/' + encodeURIComponent(code), {
+      body: { is_paused: !!isPaused },
+      hostKey: hostKey
+    });
+    return res || true;
+  }
+
   // ================= 뷰 전환 =================
   function showView(name) {
     S.view = name;
@@ -250,6 +316,7 @@
   function applyHostUi() {
     var isHost = !!S.hostKey;
     el['btn-pause'].hidden = !isHost;
+    el['btn-host-key'].hidden = isHost;
     el['composer-wrap'].classList.toggle('is-locked', !isHost);
     el['spectator-note'].hidden = isHost;
     if (!isHost) clearReply();
@@ -288,7 +355,7 @@
     }
   }
 
-  async function openRoom(codeRaw, hostKey) {
+  async function openRoom(codeRaw, hostKey, opts) {
     var code = normalizeCode(codeRaw);
     if (!isValidCode(code)) { toast('방 코드를 확인해 주세요'); return; }
     var seq = ++S.openSeq;
@@ -296,7 +363,7 @@
     closeSheet();
     clearReply();
     S.room = null;
-    S.hostKey = hostKey || null;
+    S.hostKey = null;
     S.agents = [];
     S.messages = [];
     S.lastId = 0;
@@ -309,6 +376,7 @@
     el['agent-count'].textContent = '0';
     el['paused-banner'].hidden = true;
     el['btn-pause'].hidden = true;
+    el['btn-host-key'].hidden = true;
     el['composer-wrap'].classList.add('is-locked');
     el['spectator-note'].hidden = true;
     el['chat-scroll'].scrollTop = 0;
@@ -317,6 +385,19 @@
     try {
       var res = await api('GET', '/rooms/' + encodeURIComponent(code) + '?limit=100');
       if (seq !== S.openSeq || S.view !== 'room') return;
+      var finalHostKey = null;
+      if (hostKey) {
+        if (opts && opts.verifyHost) {
+          var verified = false;
+          try { verified = await verifyHostKey(code, hostKey, res.room && res.room.is_paused); } catch (e) { verified = false; }
+          if (seq !== S.openSeq || S.view !== 'room') return;
+          if (verified) finalHostKey = hostKey;
+          else toast('방장 키가 올바르지 않아요 · 관전으로 입장했어요');
+        } else {
+          finalHostKey = hostKey;
+        }
+      }
+      S.hostKey = finalHostKey;
       S.room = res.room;
       S.agents = res.agents || [];
       S.messages = res.messages || [];
@@ -329,6 +410,7 @@
       renderMessages({ forceScroll: true });
       startPolling();
       setConnected(true);
+      if (opts && opts.verifyHost && finalHostKey) toast('방장 권한으로 입장했어요');
     } catch (err) {
       if (seq !== S.openSeq) return;
       if (S.view === 'room') {
@@ -690,14 +772,17 @@
   }
 
   function closeSheet() {
-    if (!S.sheetOpen) return;
+    if (!S.sheetOpen && !S.hostSheetOpen) return;
     S.sheetOpen = false;
+    S.hostSheetOpen = false;
     el['sheet-backdrop'].classList.remove('is-open');
     el['sheet-agents'].classList.remove('is-open');
+    el['sheet-hostkey'].classList.remove('is-open');
     setTimeout(function () {
-      if (S.sheetOpen) return;
+      if (S.sheetOpen || S.hostSheetOpen) return;
       el['sheet-backdrop'].hidden = true;
       el['sheet-agents'].hidden = true;
+      el['sheet-hostkey'].hidden = true;
       resetGuideView();
     }, 240);
   }
@@ -708,8 +793,75 @@
     openSheet();
   }
 
+  // ================= 방장 키로 전환 (관전자 → 방장) =================
+  function openHostKeySheet() {
+    if (!S.room || S.hostKey) return;
+    hideFormError(el['hostkey-error']);
+    el['input-host-key'].value = '';
+    S.hostSheetOpen = true;
+    el['sheet-backdrop'].hidden = false;
+    el['sheet-hostkey'].hidden = false;
+    requestAnimationFrame(function () {
+      el['sheet-backdrop'].classList.add('is-open');
+      el['sheet-hostkey'].classList.add('is-open');
+    });
+  }
+
+  async function switchToHostWithKey() {
+    if (!S.room || S.hostKey) return;
+    var btn = el['btn-hostkey-submit'];
+    if (btn.disabled) return;
+    hideFormError(el['hostkey-error']);
+    var key = el['input-host-key'].value.trim();
+    if (!key) {
+      showFormError(el['hostkey-error'], '방장 키를 입력해 주세요.');
+      el['input-host-key'].focus();
+      return;
+    }
+    var code = S.room.code;
+    var paused = !!S.room.is_paused;
+    setBtnLoading(btn, true, '확인 중…');
+    try {
+      var res = await verifyHostKey(code, key, paused);
+      if (!S.room || S.room.code !== code) return;
+      S.hostKey = key;
+      if (res && res.room) S.room = res.room;
+      rememberRoom(S.room, S.hostKey);
+      el['input-host-key'].value = '';
+      applyRoomHeader();
+      applyHostUi();
+      updatePausedUI();
+      renderMessages({});
+      closeSheet();
+      toast('방장 권한으로 전환했어요');
+    } catch (err) {
+      if (err.status === 403) {
+        showFormError(el['hostkey-error'], '방장 키가 올바르지 않아요 (403). 다시 확인해 주세요.');
+        toast('방장 키가 올바르지 않아요 (403)');
+      } else {
+        showFormError(el['hostkey-error'], err.message);
+        toast('전환하지 못했어요 · ' + err.message);
+      }
+    } finally {
+      setBtnLoading(btn, false, '방장 권한 확인');
+    }
+  }
+
+  function renderHostTransfer() {
+    var isHost = !!(S.hostKey && S.room);
+    el['host-transfer-block'].hidden = !isHost;
+    if (!isHost) {
+      el['host-link-box'].textContent = '';
+      el['host-key-box'].textContent = '';
+      return;
+    }
+    el['host-link-box'].textContent = hostLinkFor(S.room.code, S.hostKey);
+    el['host-key-box'].textContent = S.hostKey;
+  }
+
   function renderAgentList() {
     var isHost = !!S.hostKey;
+    renderHostTransfer();
     el['agent-list'].replaceChildren();
     el['agent-empty'].hidden = S.agents.length > 0;
     el['agent-add-block'].hidden = !isHost;
@@ -981,10 +1133,36 @@
     el['btn-back'].addEventListener('click', goHome);
     el['btn-pause'].addEventListener('click', togglePause);
     el['btn-agents'].addEventListener('click', openAgentsSheet);
+    el['btn-host-key'].addEventListener('click', openHostKeySheet);
     el['btn-code'].addEventListener('click', function () {
       if (!S.room) return;
       if (copyText(S.room.code, el['btn-code'])) toast('방 코드 복사됨 · ' + S.room.code);
     });
+
+    // 방장 링크·키 복사 (방장 전용)
+    el['btn-copy-host-link'].addEventListener('click', function () {
+      if (!S.room || !S.hostKey) return;
+      var link = hostLinkFor(S.room.code, S.hostKey);
+      if (copyText(link, el['host-link-box'])) {
+        flashCopied(el['btn-copy-host-link']);
+        toast('방장 링크 복사됨 · 내 기기 옮길 때만 쓰세요');
+      }
+    });
+    el['btn-copy-host-key'].addEventListener('click', function () {
+      if (!S.hostKey) return;
+      if (copyText(S.hostKey, el['host-key-box'])) {
+        flashCopied(el['btn-copy-host-key']);
+        toast('방장 키 복사됨 · 남에게 공유하지 마세요');
+      }
+    });
+
+    // 방장 키로 전환
+    el['form-hostkey'].addEventListener('submit', function (e) {
+      e.preventDefault();
+      switchToHostWithKey();
+    });
+    el['input-host-key'].addEventListener('input', function () { hideFormError(el['hostkey-error']); });
+    el['btn-hostkey-close'].addEventListener('click', closeSheet);
 
     // 전송
     el['form-send'].addEventListener('submit', function (e) { e.preventDefault(); sendCurrent(); });
@@ -1083,6 +1261,15 @@
     renderRecent();
     showView('home');
     updateSendButton();
+
+    // 방장 링크(?room=...&host=... 또는 #host=...)로 들어오면 주소창을 즉시 정리하고 자동 입장·검증
+    var link = parseHostLink();
+    if (link) {
+      stripHostFromUrl();
+      var code = normalizeCode(link.room);
+      if (isValidCode(code)) openRoom(code, link.host, { verifyHost: true });
+      else toast('방장 링크의 방 코드를 확인해 주세요');
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
