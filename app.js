@@ -40,6 +40,7 @@
     sending: false,
     sheetOpen: false,
     openSeq: 0,
+    seenIds: null,
     selectedColor: COLORS[0],
     guide: null,
     agentBusy: false
@@ -65,7 +66,7 @@
   function initialOf(name) {
     var n = String(name || '').trim();
     if (!n) return '?';
-    if (n.indexOf('에이전트') === 0 && n.length > 3) n = n.slice(3).trim();
+    if (n.indexOf('에이전트') === 0 && n.length > 4) n = n.slice(4).trim();
     return n.slice(0, 1).toUpperCase();
   }
 
@@ -300,6 +301,7 @@
     S.messages = [];
     S.lastId = 0;
     S.replyTo = null;
+    S.seenIds = new Set();
     setConnected(null);
     showView('room');
     el['room-title'].textContent = '불러오는 중…';
@@ -392,6 +394,7 @@
     S.agents = [];
     S.messages = [];
     S.lastId = 0;
+    S.seenIds = new Set();
     document.title = '에이전트 대화방';
     showView('home');
     renderRecent();
@@ -425,14 +428,14 @@
     return box;
   }
 
-  function buildMessageEl(m, groupStart) {
+  function buildMessageEl(m, groupStart, isNew) {
     var isHuman = m.sender_type === 'human';
     var agent = m.agent_id ? S.agents.find(function (a) { return a.id === m.agent_id; }) : null;
     var color = (agent && agent.color) || (isHuman ? '#1c2430' : '#64748b');
     var badge = (agent && agent.role_badge) || '';
 
     var wrap = document.createElement('div');
-    wrap.className = 'msg ' + (isHuman ? 'human' : 'agent') + (groupStart ? ' is-group-start' : '') + (m.pending ? ' is-pending' : '');
+    wrap.className = 'msg ' + (isHuman ? 'human' : 'agent') + (groupStart ? ' is-group-start' : '') + (m.pending ? ' is-pending' : '') + (isNew ? ' is-new' : '');
     wrap.dataset.id = String(m.id);
 
     if (!isHuman) {
@@ -530,6 +533,8 @@
     var prevDay = null;
     var lastConfirmed = null;
     // 확인된 메시지는 id 순으로, 전송 중(pending)은 맨 끝으로
+    if (!S.seenIds) S.seenIds = new Set();
+    var seen = S.seenIds;
     var ordered = S.messages.slice().sort(function (a, b) {
       var ap = a.pending ? 1 : 0, bp = b.pending ? 1 : 0;
       if (ap !== bp) return ap - bp;
@@ -558,7 +563,8 @@
         var closeInTime = Math.abs(d - pd) < 180000;
         groupStart = !(sameSender && closeInTime);
       }
-      el['chat-list'].appendChild(buildMessageEl(m, groupStart));
+      el['chat-list'].appendChild(buildMessageEl(m, groupStart, !seen.has(m.id)));
+      seen.add(m.id);
       prev = m;
       if (!m.pending) lastConfirmed = m;
     });
@@ -623,6 +629,7 @@
         S.messages.push(m);
       }
       if (m.id > S.lastId) S.lastId = m.id;
+      if (S.seenIds) S.seenIds.add(m.id); // 방금 낙관적으로 보여준 말풍선이 다시 깜빡이지 않게
       renderMessages({ forceScroll: true });
       setTimeout(function () { pollTick(); }, 250);
     } catch (err) {
